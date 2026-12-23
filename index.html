@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Keeper Parser</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#0b1320;color:#e8e4d4;font:16px/1.5 Georgia,serif;display:flex;flex-direction:column;min-height:100vh;max-width:760px;margin:auto;padding:12px}
+h1{font-size:1.2rem;margin:0 0 2px;color:#f3d88a;letter-spacing:.05em}
+.sub{margin:0 0 8px;color:#8fa3bf;font-size:.85rem}
+#log{flex:1;min-height:240px;max-height:55vh;overflow-y:auto;background:#101c2f;border:1px solid #27405f;border-radius:6px;padding:10px;white-space:pre-wrap}
+#log p{margin:0 0 .6em}.cmd{color:#f3d88a}.room{color:#9fd3c7;font-weight:bold}.err{color:#d98c8c}
+form{display:flex;gap:6px;margin:8px 0}
+input{flex:1;font:inherit;padding:10px;background:#0b1320;color:#fff;border:1px solid #4b6a92;border-radius:6px}
+button{font:inherit;background:#27405f;color:#fff;border:1px solid #4b6a92;border-radius:6px;padding:8px 12px;cursor:pointer;min-height:40px}
+button:hover,button:focus-visible{background:#3a5f8c;outline:2px solid #f3d88a}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+footer{margin-top:auto;padding-top:10px;color:#8fa3bf;font-size:.8rem;text-align:center}
+</style></head><body>
+<h1>KEEPER PARSER</h1>
+<p class="sub">A lighthouse whose beam finds lost things instead of ships.</p>
+<div id="log" role="log" aria-live="polite"></div>
+<div class="chips" id="chips"></div>
+<form id="f"><input id="in" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Command" placeholder="type a command, e.g. look"><button>Go</button></form>
+<div class="chips"><button id="sv" type="button">Save</button><button id="rs" type="button">Restore</button><button id="nw" type="button">New game</button></div>
+<footer>Seed LB-001 · transformation: language-to-software</footer>
+<script>
+"use strict";
+const R={
+lamp:{n:"The Lamp Room",d:"The great lens turns slowly, its beam wandering over the dark water. Two empty settings in its brass cradle wait for something: a shard-shaped one, and a round one. A stair winds down.",x:{down:"stair"}},
+stair:{n:"The Spiral Stair",d:"Each step remembers a boot that wore it smooth. Doors open east and west; the stair continues up and down.",x:{up:"lamp",down:"cellar",east:"kitchen",west:"music"}},
+kitchen:{n:"Keeper's Kitchen",d:"This is the memory of a kettle that was never found after the storm of '71. Steam hangs in the air without a kettle to make it. A back door leads north to the garden.",x:{west:"stair",north:"garden"},items:["lantern"]},
+garden:{n:"The Salt Garden",d:"Pale grass grows sideways here, combed by wind. This is the memory of a lost glove, and its five fingers of path point in five directions. Only east and south are real.",x:{south:"kitchen",east:"gallery"},items:["key"]},
+gallery:{n:"The Tide Gallery",d:"A railing of green copper. Below, the sea rehearses every name it has ever swallowed. A note is pinned to the rail.",x:{west:"garden"},items:["note"]},
+cellar:{n:"The Button Cellar",d:"You are standing inside the memory of a coat button rolling under a stove. A cold door is set in the east wall. The stair rises north of here, though it looks like only 'up' to you.",x:{up:"stair",east:"archive"},dark:true,items:["crank"]},
+archive:{n:"The Lost Archive",d:"Shelves of single socks, odd keys and half-finished letters. This is the memory of every drawer that was ever searched twice.",x:{west:"cellar"},items:["compass"]},
+music:{n:"The Music Room",d:"A parlour remembering a lullaby that slipped out of someone's head. A tin music box sits on the sill, its winding slot empty. A ladder leads up into the bell loft.",x:{east:"stair",up:"bell"},items:["box"]},
+bell:{n:"The Bell Loft",d:"A huge bell hangs mute, its tongue wrapped in felt. This is the memory of an hour that was misplaced between two chimes.",x:{down:"music"},items:[]}
+};
+const I={
+lantern:{n:"brass lantern",a:["lantern","lamp"],d:"A hand lantern, warm to the touch. It can be lit."},
+key:{n:"salt-eaten key",a:["key"],d:"A key crusted with white crystals. It looks like it fits a cold door."},
+note:{n:"pinned note",a:["note","paper"],d:"It reads: 'The box sings a word. Say that word to the bell when it is silent. The bell keeps what the sky dropped.'",fixed:true},
+crank:{n:"tiny crank",a:["crank","handle"],d:"A winding key shaped like a small brass crank."},
+compass:{n:"round compass",a:["compass"],d:"It points at whatever you have lost most recently."},
+shard:{n:"lens shard",a:["shard","glass","lens shard"],d:"A curved piece of lens glass, humming faintly."},
+box:{n:"tin music box",a:["box","music box","musicbox"],d:"A tin box with a winding slot.",fixed:true},
+bellx:{n:"bell",a:["bell"],d:"The bell is muffled in felt.",fixed:true,hidden:true},
+door:{n:"cold door",a:["door","cold door"],d:"An iron door with a keyhole.",fixed:true,hidden:true}
+};
+const VERBS={look:["look","l","examine","x","read"],go:["go","walk","move"],take:["take","get","grab","pick"],use:["use","wind","light","open","unlock","place","put"],say:["say","speak","whisper","sing"],inventory:["inventory","i","inv"],help:["help","?"],save:["save"],restore:["restore","load"]};
+const DIRS={n:"north",s:"south",e:"east",w:"west",u:"up",d:"down"};
+const KEY="lb06-keeper-parser";
+let S,hist=[],hp=0;
+const log=document.getElementById("log"),inp=document.getElementById("in");
+function fresh(){const it={};for(const k in R)it[k]=(R[k].items||[]).slice();return{room:"lamp",inv:[],items:it,f:{},moves:0,done:false}}
+function say(t,c){const p=document.createElement("p");if(c)p.className=c;p.textContent=t;log.appendChild(p);log.scrollTop=log.scrollHeight}
+function find(name,list){name=name.trim();if(!name)return null;return list.find(k=>I[k].a.includes(name)||I[k].n===name||I[k].a.some(a=>name.endsWith(a)))||null}
+function here(){return S.items[S.room]}
+function visible(){let v=here().slice();if(S.room==="music")v.push("box");if(S.room==="bell")v.push("bellx");if(S.room==="cellar"&&S.f.lit)v.push("door");return v}
+function describe(){const r=R[S.room];say(r.n,"room");if(r.dark&&!S.f.lit){say("It is pitch dark. You can hear a button still rolling. Perhaps something here could be lit.");return}
+let t=r.d;if(S.room==="cellar"&&S.f.opened)t+=" The east door stands open.";if(S.room==="lamp"){t+=S.f.shard?" The shard sits in its setting.":"";t+=S.f.compass?" The compass sits in its setting.":""}
+say(t);const its=here().filter(k=>!I[k].hidden);if(its.length)say("You see: "+its.map(k=>I[k].n).join(", ")+".");
+const ex=Object.keys(r.x);say("Exits: "+ex.join(", ")+".")}
+function go(dir){dir=DIRS[dir]||dir;const r=R[S.room];const to=r.x[dir];if(!to){say("You cannot go that way.","err");return}
+if(S.room==="cellar"&&dir==="east"&&!S.f.opened){say("The cold door is locked.","err");return}
+if(S.room==="cellar"&&dir==="east"&&!S.f.lit){say("Too dark to find it.","err");return}
+S.room=to;describe()}
+function take(n){if(n==="all"||!n){say("Take what?","err");return}
+if(S.room==="cellar"&&!S.f.lit){say("You grope in the dark and find nothing.","err");return}
+const k=find(n,visible());if(!k){say("You see no such thing.","err");return}
+if(I[k].fixed||I[k].hidden){say("You cannot take that.","err");return}
+if(S.inv.includes(k)){say("You already have it.");return}
+const l=here(),i=l.indexOf(k);if(i<0){say("You see no such thing.","err");return}l.splice(i,1);S.inv.push(k);say("Taken: "+I[k].n+".")}
+function look(n){if(!n||n==="around"||n==="room"){describe();return}
+const k=find(n,visible().concat(S.inv));if(!k){say("You see nothing like that.","err");return}say(I[k].d)}
+function use(n){n=n.replace(/^(the|a|an)\s+/,"");let a=n,b="";const m=n.match(/^(.+?)\s+(?:on|in|with|into|to|at)\s+(.+)$/);if(m){a=m[1];b=m[2]}
+const k=find(a,S.inv.concat(visible()));if(!k){say("You have no such thing.","err");return}
+const t=b?find(b,visible().concat(S.inv)):null;
+if(k==="lantern"){if(!S.inv.includes(k)){say("Take it first.","err");return}S.f.lit=true;say("You light the lantern. Its small gold circle makes the room real again.");if(S.room==="cellar")describe();return}
+if(k==="key"||k==="door"){if(!S.inv.includes("key")){say("You need the key first.","err");return}if(S.room!=="cellar"){say("There is no lock here.","err");return}if(!S.f.lit){say("You cannot see a lock in the dark.","err");return}S.f.opened=true;say("The key turns with a gritty sigh. The east door swings open.");return}
+if(k==="crank"||k==="box"){if(S.room!=="music"){say("Not here.","err");return}if(k==="box"&&!S.inv.includes("crank")){say("The slot is empty. You need something to wind it.","err");return}if(!S.inv.includes("crank")){say("You need to be holding the crank.","err");return}
+S.f.wound=true;say("The box winds, tinkles, and in the tune you hear a word, almost spoken: TERN.");return}
+if(k==="shard"||k==="compass"){if(S.room!=="lamp"){say("The lens in the lamp room is the place for that.","err");return}if(!S.inv.includes(k)){say("You do not hold it.","err");return}
+S.inv.splice(S.inv.indexOf(k),1);S.f[k]=true;
+if(S.f.shard&&S.f.compass){S.done=S.f.done=true;ending()}else say(k==="shard"?"The shard clicks into the shard-shaped setting. The beam brightens, but something is still missing.":"The compass settles into the round setting and trembles. One more thing to place.");return}
+say("Nothing happens.")}
+function speak(w){w=w.replace(/["']/g,"").trim().toLowerCase();if(!w){say("Say what?","err");return}
+if(S.room==="bell"&&w==="tern"&&!S.f.bell){S.f.bell=true;S.items.bell.push("shard");say("The felt falls away. The bell speaks one clear chime, and the missing hour drops a curved glass shard onto the boards at your feet.");return}
+if(S.room==="bell"&&S.f.bell){say("The bell hums, satisfied.");return}
+say("You say \""+w+"\". The air keeps it and gives nothing back.")}
+function ending(){say("You press the last piece home. The lens swallows the dark and turns. The beam sweeps the sea and, far out, stops: on a kettle bobbing in the swell, a glove on a rock, a coat button in the sand, and every small lost thing it ever missed. The keeper's long watch is done. THE END. (Type 'new' to begin again.)","room")}
+function inv(){say(S.inv.length?"You carry: "+S.inv.map(k=>I[k].n).join(", ")+".":"You carry nothing.")}
+function help(){say("Verbs: look [thing], go <direction>, take <thing>, use <thing> [on <thing>], say <word>, inventory. Also: save, restore, new. Directions: north south east west up down (n s e w u d). Use the up/down arrow keys to recall earlier commands.")}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S));say("Game saved.")}catch(e){say("Could not save.","err")}}
+function restore(){try{const v=localStorage.getItem(KEY);if(!v){say("No saved game.","err");return}S=JSON.parse(v);say("Game restored.");describe()}catch(e){say("Could not restore.","err")}}
+function newGame(){S=fresh();log.textContent="";say("You are the keeper. The beam above you finds lost things; your job is to put the lamp right. Type 'help' for commands.");describe()}
+function verbOf(w){for(const v in VERBS)if(VERBS[v].includes(w))return v;return null}
+function run(raw){const c=raw.trim().toLowerCase();if(!c)return;say("> "+c,"cmd");hist.push(c);hp=hist.length;
+if(c==="new"){newGame();return}
+let words=c.replace(/\b(the|a|an|to)\b/g," ").split(/\s+/).filter(Boolean);
+let w=words.shift();let rest=words.join(" ");
+if(DIRS[w]||Object.values(DIRS).includes(w)){rest=w;w="go"}
+const v=verbOf(w);
+if(S.done&&!["save","restore","help","inventory","look"].includes(v)){say("The story is over. Type 'new' to play again.");return}
+S.moves++;
+switch(v){case"look":look(rest);break;case"go":if(!rest)say("Go where?","err");else go(rest);break;case"take":take(rest);break;case"use":if(!rest)say("Use what?","err");else use(c.replace(/^\S+\s+/,"").replace(/^(the|a|an)\s+/,""));break;case"say":speak(c.replace(/^\S+\s+/,""));break;case"inventory":inv();break;case"help":help();break;case"save":save();break;case"restore":restore();break;default:say("I do not understand. Try 'help'.","err")}}
+document.getElementById("f").onsubmit=e=>{e.preventDefault();run(inp.value);inp.value=""};
+inp.onkeydown=e=>{if(e.key==="ArrowUp"){e.preventDefault();if(hp>0)hp--;inp.value=hist[hp]||""}else if(e.key==="ArrowDown"){e.preventDefault();if(hp<hist.length)hp++;inp.value=hist[hp]||""}};
+const chips=document.getElementById("chips");
+["look","go","take","use","say","inventory"].forEach(v=>{const b=document.createElement("button");b.type="button";b.textContent=v;b.onclick=()=>{if(v==="look"||v==="inventory"){run(v)}else{inp.value=v+" ";inp.focus()}};chips.appendChild(b)});
+["north","south","east","west","up","down"].forEach(d=>{const b=document.createElement("button");b.type="button";b.textContent=d;b.onclick=()=>run("go "+d);chips.appendChild(b)});
+document.getElementById("sv").onclick=save;document.getElementById("rs").onclick=restore;document.getElementById("nw").onclick=newGame;
+newGame();
+</script></body></html>
